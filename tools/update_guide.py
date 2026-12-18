@@ -171,6 +171,112 @@ def trainer_class(c):
     return "Pkmn Trainer" if c.startswith("Pkmn Trainer") else c
 
 
+
+# ----------------------------------------------------------------- species types
+TYPE_NAMES = None
+
+
+def _preprocess(text, defs):
+    """Keep only the lines the game is built with for P_UPDATED_TYPES-style checks."""
+    out, stack = [], []          # stack of (this_branch_active, any_branch_taken)
+    active = lambda: all(a for a, _ in stack)
+    for line in text.splitlines():
+        st = line.strip()
+        m = re.match(r"#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)", st)
+        if m:
+            kw, cond = m.group(1), m.group(2).strip()
+            if kw in ("if", "ifdef", "ifndef"):
+                v = _eval_cond(cond, defs) if kw == "if" else True
+                stack.append((v, v))
+            elif kw == "elif" and stack:
+                taken = stack[-1][1]
+                v = (not taken) and _eval_cond(cond, defs)
+                stack[-1] = (v, taken or v)
+            elif kw == "else" and stack:
+                stack[-1] = (not stack[-1][1], True)
+            elif kw == "endif" and stack:
+                stack.pop()
+            continue
+        if active():
+            out.append(line)
+    return "\n".join(out)
+
+
+def _eval_cond(cond, defs):
+    m = re.fullmatch(r"\(?\s*(P_UPDATED_\w+)\s*(>=|>|<=|<|==)\s*GEN_(\d+)\s*\)?", cond)
+    if not m:
+        return True                       # family / feature switches: assume enabled
+    lhs = defs.get(m.group(1), 99)
+    rhs = int(m.group(3))
+    return {">=": lhs >= rhs, ">": lhs > rhs, "<=": lhs <= rhs, "<": lhs < rhs, "==": lhs == rhs}[m.group(2)]
+
+
+def _resolve_types(expr, macros, defs, depth=0):
+    """Turn a .types expression into a list of type names."""
+    expr = expr.strip()
+    for _ in range(10):
+        # ternaries like (P_UPDATED_TYPES >= GEN_2 ? TYPE_STEEL : TYPE_ELECTRIC)
+        new = re.sub(r"\(\s*(P_UPDATED_\w+\s*(?:>=|>|<=|<|==)\s*GEN_\d+)\s*\?\s*(\w+)\s*:\s*(\w+)\s*\)",
+                     lambda m: m.group(2) if _eval_cond(m.group(1), defs) else m.group(3), expr)
+        new = re.sub(r"\b([A-Z][A-Z0-9_]*)\b(?!\s*\()",
+                     lambda m: macros[m.group(1)] if m.group(1) in macros and not m.group(1).startswith("TYPE_") else m.group(1),
+                     new)
+        if new == expr:
+            break
+        expr = new
+    types = re.findall(r"TYPE_([A-Z]+)", expr)
+    out = []
+    for t in types:
+        if t.title() not in out:
+            out.append(t.title())
+    return out
+
+
+def species_types_and_icons(R):
+    cfg = ""
+    for f in (R / "include/config").glob("*.h"):
+        cfg += read(f) + "\n"
+    latest = re.search(r"#define\s+GEN_LATEST\s+GEN_(\d+)", cfg)
+    latest = int(latest.group(1)) if latest else 9
+    defs = {}
+    for name, val in re.findall(r"#define\s+(P_UPDATED_\w+)\s+(\w+)", cfg):
+        g = re.fullmatch(r"GEN_(\d+)", val)
+        defs[name] = latest if val == "GEN_LATEST" else (int(g.group(1)) if g else 99)
+    info = {}
+    for f in sorted((R / "src/data/pokemon/species_info").glob("gen_*_families.h")):
+        text = _preprocess(read(f).replace("\\\n", " "), defs)
+        macros, fmacros = {}, {}
+        for m in re.finditer(r"^\s*#define\s+(\w+)\(([^)]*)\)\s*(.*)$", text, flags=re.M):
+            fmacros[m.group(1)] = ([a.strip() for a in m.group(2).split(",")], m.group(3))
+        for m in re.finditer(r"^\s*#define\s+(\w+)(?!\()\s+(.*)$", text, flags=re.M):
+            macros.setdefault(m.group(1), m.group(2).strip())
+        parts = re.split(r"\[(SPECIES_[A-Z0-9_]+)\]\s*=", text)
+        for sp_, body in zip(parts[1::2], parts[2::2]):
+            body = body.split("\n    [SPECIES_")[0]
+            seen, scan = set(), body
+            for _ in range(4):                                 # species built from (nested) macros, e.g. Unown, Floette
+                nxt = ""
+                for call in re.finditer(r"\b(\w+)\(([^()]*)\)", scan):
+                    name = call.group(1)
+                    if name not in fmacros or name in seen:
+                        continue
+                    seen.add(name)
+                    params, mbody = fmacros[name]
+                    args = [a.strip() for a in call.group(2).split(",")]
+                    for prm, arg in zip(params, args):
+                        mbody = re.sub(r"\b%s\b" % re.escape(prm), arg, mbody)
+                    nxt += "\n" + mbody.replace("##", "")
+                if not nxt:
+                    break
+                body += nxt
+                scan = nxt
+            ty = re.search(r"\.types\s*=\s*(MON_TYPES\(([^)]*)\)|\{[^}]*\}|[A-Z0-9_]+)", body)
+            ic = re.search(r"\.iconSprite\s*=\s*(gMonIcon_\w+)", body)
+            info[sp_] = {"types": _resolve_types(ty.group(1), macros, defs) if ty else [],
+                         "icon": ic.group(1) if ic else None}
+    return info
+
+
 # ----------------------------------------------------------------- build
 def build(release, commit, base, base_info):
     R = GIT_DIR
@@ -189,7 +295,8 @@ def build(release, commit, base, base_info):
 
     log("Reading map scripts, species data and rematch tables...")
     checkout(commit, ["/data/maps/*_hns/scripts.inc", "/data/maps/*_hns/*.pory", "/data/scripts/",
-                      "/src/*.c", "/src/data/pokemon/species_info/", "/src/data/graphics/pokemon.h"])
+                      "/src/*.c", "/src/data/pokemon/species_info/", "/src/data/graphics/pokemon.h",
+                      "/include/config/"])
 
     # where each trainer is fought, and under which script label
     loc = collections.defaultdict(list)
@@ -225,14 +332,7 @@ def build(release, commit, base, base_info):
     first_of_phone = {p[0] for p in phone.values()}
 
     # species -> types + icon
-    info = {}
-    for f in sorted((R / "src/data/pokemon/species_info").glob("gen_*_families.h")):
-        parts = re.split(r"\[(SPECIES_[A-Z0-9_]+)\]\s*=", read(f))
-        for sp_, body in zip(parts[1::2], parts[2::2]):
-            ty = re.search(r"\.types\s*=\s*MON_TYPES\(([^)]*)\)", body)
-            ic = re.search(r"\.iconSprite\s*=\s*(gMonIcon_\w+)", body)
-            info[sp_] = {"types": [t.strip().replace("TYPE_", "").title() for t in ty.group(1).split(",")] if ty else [],
-                         "icon": ic.group(1) if ic else None}
+    info = species_types_and_icons(R)
     gfx = dict(re.findall(r'(gMonIcon_\w+)\[\]\s*=\s*INCBIN_U8\(\s*"([^"]+)"\)', read(R / "src/data/graphics/pokemon.h")))
     norm = lambda s: re.sub(r"[^a-z0-9]", "", s.lower())
     by_norm = {norm(k[8:]): k for k in info}
