@@ -416,12 +416,23 @@ def build(release, commit, base, base_info):
             notes.append("Can be rematched by phone later (see the phone rematch cards)")
         return "first", notes
 
+    def series_key(tid, name):
+        """Same key for every battle against the same trainer (first battles, rematches, post-Sinjoh)."""
+        k = re.sub(r"^TRAINER_|_HNS$", "", tid)
+        k = k.replace("_POSTOBC", "")
+        k = re.sub(r"^RIVAL_(CHIKORITA|CYNDAQUIL|TOTODILE)_\d+$", "RIVAL", k)
+        k = re.sub(r"^CHAMPION", "", k)
+        k = re.sub(r"_ROUTE39(_STRONG)?$", "", k)
+        k = re.sub(r"(_\d+)+$", "", k)
+        return k + "|" + name.lower()
+
     out, unplaced = [], []
     for tid in dt_order:
         cat = category(tid)
         st, notes = stage(tid)
         changed = cat in ("overhauled", "retuned", "new")
-        if not changed and not ((st in ("rematch", "post") and loc.get(tid)) or tid in phone):
+        keep = changed or (st in ("rematch", "post") and bool(loc.get(tid))) or tid in phone
+        if not keep and not loc.get(tid):
             continue
         r = dt[tid]
         h = r["hdr"]
@@ -434,13 +445,20 @@ def build(release, commit, base, base_info):
             locs = ["Battle Frontier (Frontier Brain)"]
         lv = [m["lv"] for m in mons if isinstance(m["lv"], int)]
         nm = h.get("Name", "")
-        e = dict(id=tid, name=nm.title() if nm.isupper() else nm, cls=trainer_class(h.get("Class", "")),
+        nm = nm.title() if nm.isupper() else nm
+        nm = {"Ltsurge": "Lt. Surge"}.get(nm, nm)
+        e = dict(id=tid, name=nm, cls=trainer_class(h.get("Class", "")),
                  cat=cat if changed else "same", stage=st, notes=notes, dbl=h.get("Double Battle") == "Yes",
                  items=h.get("Items"), locs=locs, mons=mons, base=base_mons,
-                 maxlv=max(lv) if lv else 0, avglv=round(sum(lv) / len(lv), 1) if lv else 0)
+                 maxlv=max(lv) if lv else 0, avglv=round(sum(lv) / len(lv), 1) if lv else 0, keep=keep,
+                 phone_tier=phone[tid][1] if tid in phone else 0)
+        e["series"] = series_key(phone[tid][0] if tid in phone else tid, e["name"])
         c = e["cls"].lower()
         e["boss"] = any(k in c for k in ["leader", "elite", "champion", "rival", "admin", "kimono", "mystery", "pkmn trainer"])
-        (out if locs else unplaced).append(e)
+        if locs:
+            out.append(e)
+        elif keep:
+            unplaced.append(e)
     out.sort(key=lambda e: (e["maxlv"], e["avglv"], e["locs"][0]))
 
     # one card with tabs for teams that depend on your starter / gym order / badges
@@ -481,6 +499,54 @@ def build(release, commit, base, base_info):
         G["lvrange"] = f"{min(lvs)}–{max(lvs)}" if min(lvs) != max(lvs) else None
         if all(v["cat"] == "same" for v in G["variants"]):
             G["cat"] = "same"
+
+    # ---- link every battle against the same trainer, and order them first -> rematch -> post-Sinjoh
+    rank = {"first": 0, "rematch": 1, "post": 2}
+    by_series = collections.defaultdict(list)
+    for e in merged:
+        by_series[e["series"]].append(e)
+    linked = set()
+    for key, grp in by_series.items():
+        kept = [e for e in grp if e["keep"]]
+        if not kept or len(grp) < 2:
+            continue
+        if any(e["stage"] != "first" for e in grp) or all(e["boss"] for e in grp):
+            linked.add(key)
+    merged = [e for e in merged if e["keep"] or e["series"] in linked]
+    for e in merged:
+        if not e["keep"]:
+            e["cat"] = "same"          # unchanged first battle, listed so the trainer's battles are complete
+    for i, e in enumerate(merged):
+        e["sortkey"] = [e["maxlv"], e["avglv"], i]
+    by_series = collections.defaultdict(list)
+    for e in merged:
+        by_series[e["series"]].append(e)
+    for key, grp in by_series.items():
+        grp.sort(key=lambda e: (rank[e["stage"]], e["phone_tier"], e["sortkey"]))
+        if key not in linked:
+            continue
+        prev = None
+        for e in grp:              # a later battle never comes before an earlier one
+            if prev and e["sortkey"] <= prev:
+                e["sortkey"] = [prev[0], prev[1], prev[2] + 0.001]
+            prev = e["sortkey"]
+        series = []
+        for e in grp:
+            label = {"first": "First battle", "rematch": "Rematch", "post": "Post-Sinjoh Ruins"}[e["stage"]]
+            if e["phone_tier"]:
+                label = f"Phone rematch #{e['phone_tier']}"
+            series.append({"id": e["id"], "label": label, "lv": e.get("lvrange") or e["maxlv"],
+                           "loc": e["locs"][0] if e["locs"] else ""})
+        for e in grp:
+            e["series_links"] = series
+    merged.sort(key=lambda e: e["sortkey"])
+    for e in merged:
+        e["bandlv"] = e["sortkey"][0]
+        for k in ("sortkey", "keep", "series", "phone_tier"):
+            e.pop(k, None)
+    for e in unplaced:
+        for k in ("keep", "series", "phone_tier"):
+            e.pop(k, None)
 
     data = {"trainers": merged, "unplaced": unplaced}
     html = read(TEMPLATE)

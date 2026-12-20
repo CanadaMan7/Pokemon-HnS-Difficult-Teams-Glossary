@@ -59,6 +59,19 @@ main{max-width:1240px;margin:0 auto;padding:8px 24px 60px}
 @media (prefers-color-scheme: dark){.st-first{background:#1f3a27;color:#8fdca6}.st-rematch{background:#43301b;color:#f3b77a}.st-post{background:#33284a;color:#c6a9f5}}
 .card.s-rematch{border-left:6px solid #d9822b}
 .card.s-post{border-left:6px solid #8a5cd6}
+.series{margin-top:10px;border-top:1px solid var(--line);padding-top:8px}
+.series .sh{font-size:10.5px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:var(--muted);margin-bottom:4px}
+.series ol{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:3px}
+.series li{font-size:12.5px;line-height:1.3}
+.series a{color:var(--accent2);text-decoration:none;font-weight:600}
+.series a:hover{text-decoration:underline}
+.series .cur{font-weight:700}
+.series .cur::after{content:" (this card)";font-weight:400;color:var(--muted)}
+.series .lvl{color:var(--muted);font:600 11px ui-monospace,monospace}
+.series .sl{display:block;color:var(--muted);font-size:11px}
+.card.flash{animation:flash 1.6s ease-out}
+@keyframes flash{0%{box-shadow:0 0 0 4px var(--accent2)}100%{box-shadow:0 0 0 0 transparent}}
+.card{scroll-margin-top:90px}
 .note{font-size:12px;margin-top:6px;color:var(--muted);line-height:1.35}
 .bar select{padding:7px 10px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink);font:inherit}
 .bagitems{font-size:12px;color:var(--muted);margin-top:6px}
@@ -121,6 +134,7 @@ const ICONS = __ICONS__;
 const STAGE={first:'First battle',rematch:'Rematch',post:'Post-Sinjoh Ruins'};
 const TC={Normal:'#9a9a78',Fire:'#e8762e',Water:'#5a86e8',Electric:'#e5bd1c',Grass:'#68b84a',Ice:'#7cc7c4',Fighting:'#b8302a',Poison:'#9a429a',Ground:'#d4b35c',Flying:'#9583e8',Psychic:'#ee5583',Bug:'#9aaa22',Rock:'#b39a3a',Ghost:'#6a5595',Dragon:'#6a3cf0',Dark:'#6a5545',Steel:'#a8a8c2',Fairy:'#e290ad',Stellar:'#40b5a5'};
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const bandOf=e=>e.bandlv??e.maxlv;
 const BANDS=[[1,10],[11,20],[21,30],[31,40],[41,50],[51,60],[61,70],[71,80],[81,100]];
 function fmtStats(s,isEv){
   if(!s) return null;
@@ -154,6 +168,14 @@ function wasStrip(base){
   if(!base||!base.length) return '<div class="wl">Original Heart &amp; Soul team</div><div class="none">None. This trainer is new in Difficult Teams.</div>';
   return '<div class="wl">Original Heart &amp; Soul team</div><div class="party">'+base.map(monTile).join('')+'</div>';
 }
+function cardId(id){return 't-'+id.replace(/^TRAINER_|_HNS$/g,'').toLowerCase()}
+function seriesHtml(e){
+  const s=e.series_links; if(!s||s.length<2) return '';
+  return `<div class="series"><div class="sh">All battles with this trainer</div><ol>${s.map(x=>{
+    const lv=`<span class="lvl">Lv ${esc(x.lv)}</span>`, loc=x.loc?`<span class="sl">${esc(x.loc)}</span>`:'';
+    return x.id===e.id?`<li class="cur">${esc(x.label)} ${lv}${loc}</li>`:`<li><a href="#${cardId(x.id)}" data-jump="${cardId(x.id)}">${esc(x.label)}</a> ${lv}${loc}</li>`;
+  }).join('')}</ol></div>`;
+}
 function tagFor(cat){return cat==='same'?'<span class="tag t-same">Unchanged from HnS</span>':cat==='overhauled'?'<span class="tag t-over">Overhauled</span>':cat==='new'?'<span class="tag t-new">New</span>':'<span class="tag t-ret">Retuned</span>'}
 function searchText(e){
   const ms=(e.variants?e.variants.flatMap(v=>v.mons):e.mons);
@@ -162,7 +184,7 @@ function searchText(e){
 function card(e,i){
   const v0=e.variants?e.variants[0]:e;
   const tabs=e.variants?`<div class="vtabs">${e.variants.map((v,k)=>`<button data-k="${k}" class="${k?'':'on'}">${esc(v.label)}</button>`).join('')}</div>`:'';
-  return `<article class="card ${e.boss?'boss':''} s-${e.stage}" data-i="${i}">
+  return `<article class="card ${e.boss?'boss':''} s-${e.stage}" id="${cardId(e.id)}" data-i="${i}">
     <div class="who">
       <div class="num">#${i+1}</div>
       <div class="st st-${e.stage}">${STAGE[e.stage]}</div>
@@ -171,6 +193,7 @@ function card(e,i){
       ${e.locs.map(l=>`<div class="loc">${esc(l)}</div>`).join('')}
       <div class="tags"><span class="tag t-lv">${e.lvrange?'Max Lv '+e.lvrange:'Max Lv '+e.maxlv}</span><span class="vt">${tagFor(v0.cat)}</span>${e.dbl?'<span class="tag t-dbl">Double</span>':''}</div>
       ${(e.notes||[]).map(n=>`<div class="note">${esc(n)}</div>`).join('')}
+      ${seriesHtml(e)}
       ${e.items?`<div class="bagitems">Trainer items: ${esc(e.items)}</div>`:''}
     </div>
     <div>${tabs}<div class="party">${v0.mons.map(monTile).join('')}</div></div>
@@ -180,8 +203,8 @@ function card(e,i){
 const T=DATA.trainers;
 let html='', bi=-1, jump='';
 T.forEach((e,i)=>{
-  const b=BANDS.findIndex(([lo,hi])=>e.maxlv>=lo&&e.maxlv<=hi);
-  if(b!==bi){bi=b;const [lo,hi]=BANDS[b];const n=T.filter(x=>x.maxlv>=lo&&x.maxlv<=hi).length;
+  const b=BANDS.findIndex(([lo,hi])=>bandOf(e)>=lo&&bandOf(e)<=hi);
+  if(b!==bi){bi=b;const [lo,hi]=BANDS[b];const n=T.filter(x=>bandOf(x)>=lo&&bandOf(x)<=hi).length;
     html+=`<div class="band" id="band${b}" data-b="${b}"><h2>Lv ${lo}–${hi}</h2><div class="ln"></div><small>${n} trainers</small></div>`;
     jump+=`<a href="#band${b}">Lv ${lo}–${hi}</a>`;}
   html+=card(e,i);
@@ -225,13 +248,28 @@ function apply(){
     const cat=e.variants?e.variants[0].cat:e.cat;
     const ok=(!boss||e.boss)&&(!over||cat!=='retuned')&&(!stg||e.stage===stg)&&(!hideSame||cat!=='same')&&q.every(t=>ST[i].includes(t));
     c.classList.toggle('hidden',!ok);
-    if(ok&&i<T.length){shown++;const b=BANDS.findIndex(([lo,hi])=>e.maxlv>=lo&&e.maxlv<=hi);bandHas[b]=(bandHas[b]||0)+1;}
+    if(ok&&i<T.length){shown++;const b=BANDS.findIndex(([lo,hi])=>bandOf(e)>=lo&&bandOf(e)<=hi);bandHas[b]=(bandHas[b]||0)+1;}
   });
   document.querySelectorAll('.band').forEach(b=>{b.classList.toggle('hidden',!bandHas[b.dataset.b]);{const n=bandHas[b.dataset.b]||0;b.querySelector('small').textContent=n+(n===1?' trainer':' trainers');}});
   document.getElementById('none').classList.toggle('hidden',shown>0);
 }
 ['q','fBoss','fOver','fWas','fStage','fSame'].forEach(id=>document.getElementById(id).addEventListener('input',apply));
 apply();
+document.addEventListener('click',ev=>{
+  const a=ev.target.closest('a[data-jump]'); if(!a) return;
+  ev.preventDefault();
+  const el=document.getElementById(a.dataset.jump); if(!el) return;
+  if(el.classList.contains('hidden')){
+    document.getElementById('q').value='';
+    ['fBoss','fOver','fSame'].forEach(id=>document.getElementById(id).checked=false);
+    document.getElementById('fStage').value='';
+    apply();
+  }
+  requestAnimationFrame(()=>el.scrollIntoView({behavior:'smooth',block:'start'}));
+  history.replaceState(null,'','#'+a.dataset.jump);
+  el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
+});
+if(location.hash){const el=document.getElementById(location.hash.slice(1)); if(el) setTimeout(()=>el.scrollIntoView(),50);}
 </script>
 </body>
 </html>
